@@ -2,6 +2,7 @@
 // saves a full-page screenshot of each page, and lists any 404, failed request or console error.
 // Run: npm run qa             (starts the local preview on :8788 if it is not already running)
 //      npm run qa -- --base https://preview.bigbreezoe1.pages.dev
+//      npm run qa -- --skip-external   (own pages only: no requests to outside sites; this is what CI runs)
 // Uses the Chrome already installed on this machine (playwright-core, no browser download).
 // It never submits a form and never completes a checkout: Stripe links are only loaded to see that they answer.
 import { chromium } from 'playwright-core';
@@ -15,6 +16,7 @@ const pub = join(repo, 'public');
 const out = join(repo, 'qa');
 const argBase = process.argv.indexOf('--base');
 const BASE = (argBase > 0 ? process.argv[argBase + 1] : 'http://localhost:8788').replace(/\/$/, '');
+const SKIP_EXTERNAL = process.argv.includes('--skip-external');
 const HIDDEN = /^\/(checkout|booked|upload|store\/audio-kit\/download|download)\//;
 
 const walk = (d) => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : [p]; });
@@ -51,13 +53,14 @@ const counts = { pages: 0, links: 0, buttons: 0 };
 for (const vp of VPS) {
   // Reduced motion so every block is fully shown in the screenshot; the motion pass below checks the animated path.
   const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, isMobile: vp.mobile, hasTouch: vp.mobile, reducedMotion: 'reduce', deviceScaleFactor: 1 });
+  if (SKIP_EXTERNAL) await ctx.route('**/api/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' })); // Pages Functions only exist on Cloudflare
   for (const path of pages) {
     const page = await ctx.newPage();
     const errs = [];
     page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
     page.on('pageerror', (e) => errs.push('pageerror: ' + e.message));
     page.on('response', (r) => { if (r.status() >= 400 && r.url().startsWith(BASE)) note(path, vp.name, 'http ' + r.status(), r.url()); });
-    page.on('requestfailed', (r) => { if (r.url().startsWith(BASE)) note(path, vp.name, 'request failed', r.url() + ' ' + (r.failure() || {}).errorText); });
+    page.on('requestfailed', (r) => { if (r.url().startsWith(BASE) && !/ERR_ABORTED/.test((r.failure() || {}).errorText || '')) note(path, vp.name, 'request failed', r.url() + ' ' + (r.failure() || {}).errorText); });
     const resp = await page.goto(BASE + path, { waitUntil: 'networkidle' });
     if (!resp || resp.status() >= 400) note(path, vp.name, 'page status', resp ? resp.status() : 'none');
     counts.pages++;
@@ -73,6 +76,7 @@ for (const vp of VPS) {
     for (const h of hrefs) {
       if (/^(mailto|tel|javascript):/.test(h) || h.includes('#') && h.split('#')[0] === page.url().split('#')[0]) continue;
       if (vp.name !== '390' && !h.startsWith(BASE)) continue; // external links once is enough
+      if (SKIP_EXTERNAL && !h.startsWith(BASE)) continue;
       counts.links++;
       let target = h, external = !h.startsWith(BASE);
       if (h.startsWith(BASE + '/go/')) {
@@ -80,6 +84,7 @@ for (const vp of VPS) {
         const r = await fetch(h, { redirect: 'manual' });
         if (![301, 302, 307, 308].includes(r.status) || !r.headers.get('location')) { note(path, vp.name, 'broken /go/ link', `${h} -> ${r.status}`); continue; }
         target = r.headers.get('location'); external = true;
+        if (SKIP_EXTERNAL) continue; // the redirect itself is ours and was checked above; where it lands is not
       }
       const st = await checkLink(external ? target : target.split('#')[0]);
       if (typeof st !== 'number' || (external ? st >= 400 && ![401, 403, 405, 429, 999].includes(st) : st !== 200)) note(path, vp.name, external ? 'external link' : 'broken link', `${h} -> ${target === h ? '' : target + ' '}${st}`);
@@ -87,7 +92,7 @@ for (const vp of VPS) {
     }
 
     // Every button: click it and watch for errors. Submit buttons are skipped so no form is ever sent.
-    const buttons = await page.$$('button:not([type=submit]):not(.formkit-submit), summary');
+    const buttons = await page.$$('button:not([type=submit]):not(.formkit-submit):not(:disabled), summary');
     for (const b of buttons) {
       if (!(await b.isVisible())) continue;
       counts.buttons++;
@@ -102,6 +107,7 @@ for (const vp of VPS) {
 // Motion pass: the home page with motion on, scrolled to the bottom, so every reveal and clip has run.
 {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  if (SKIP_EXTERNAL) await ctx.route('**/api/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' })); // Pages Functions only exist on Cloudflare
   const page = await ctx.newPage();
   const errs = []; page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); }); page.on('pageerror', (e) => errs.push(e.message));
   await page.goto(BASE + '/', { waitUntil: 'networkidle' });

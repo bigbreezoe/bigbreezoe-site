@@ -21,6 +21,26 @@ jobs:
       - name: Redirects file is up to date
         run: git diff --exit-code public/_redirects
 
+  browser-qa:
+    # Opens every page at phone and desktop width, clicks every button, checks every link on our own pages and
+    # the hidden pages. Uses the Chrome that is already on the runner, so there is no browser download.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run qa -- --skip-external
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: site-walkthrough
+          path: |
+            qa/report.md
+            qa/screens/
+          retention-days: 14
+
   preview:
     needs: check
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
